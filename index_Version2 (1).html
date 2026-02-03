@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Telegram Mini App — Watch Ad</title>
+  <style>
+    :root{
+      --bg:#f7f8fb;
+      --card:#fff;
+      --accent:#007bff;
+      --muted:#666;
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0;
+      font-family:system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;
+      background:var(--bg);
+      color:#111;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      min-height:100vh;
+      padding:16px;
+    }
+    .app{
+      width:100%;
+      max-width:420px;
+      background:var(--card);
+      border-radius:12px;
+      padding:20px;
+      box-shadow:0 6px 18px rgba(20,20,40,0.08);
+    }
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+    .balance-row{display:flex;gap:8px;align-items:center}
+    #balance{font-size:1.25rem;color:var(--accent)}
+    .btn{
+      display:inline-block;
+      background:var(--accent);
+      color:#fff;
+      border:none;
+      padding:12px 18px;
+      font-size:16px;
+      border-radius:8px;
+      cursor:pointer;
+    }
+    .btn:disabled{opacity:0.6;cursor:not-allowed}
+    .msg{margin-top:12px;color:var(--muted)}
+    footer{margin-top:18px;font-size:12px;color:var(--muted)}
+    /* optional overlay while ad loads */
+    .overlay{
+      position:fixed;
+      inset:0;
+      display:none;
+      align-items:center;
+      justify-content:center;
+      background:rgba(0,0,0,0.45);
+      z-index:9999;
+    }
+    .overlay.active{display:flex}
+    .overlay .box{
+      background:#fff;
+      padding:16px 20px;
+      border-radius:10px;
+      text-align:center;
+      max-width:90%;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>আমার মিনি এপ</h1>
+      <div class="balance-row">
+        <span>Balance:</span>
+        <strong id="balance">0</strong>
+      </div>
+    </header>
+
+    <main>
+      <p>এখানে অ্যাড দেখলে ব্যালেন্স বৃদ্ধি পাবে।</p>
+      <button id="watchBtn" class="btn">Watch Ad</button>
+      <div id="msg" class="msg"></div>
+    </main>
+
+    <footer>
+      <small>Monetag zone: 10561972</small>
+    </footer>
+  </div>
+
+  <!-- overlay while ad loads -->
+  <div id="overlay" class="overlay" aria-hidden="true">
+    <div class="box">
+      <div id="overlayText">Loading ad…</div>
+    </div>
+  </div>
+
+  <script>
+    // ====== Configuration ======
+    const BALANCE_KEY = 'miniapp_balance_v1';
+    const REWARD = 1; // প্রতিটি অ্যাড দেখালে কত বাড়বে
+    const FALLBACK_MS = 20000; // SDK ইভেন্ট না পেলে এই সময় পরে রিওয়ার্ড
+    const MONETAG_ZONE = '10561972';
+    const MONETAG_SDK_ATTR = 'show_10561972'; // আপনার দেয়া data-sdk string (আপনি চাইলে পরিবর্তন করবেন না)
+
+    // ====== UI helpers ======
+    const balanceEl = document.getElementById('balance');
+    const watchBtn = document.getElementById('watchBtn');
+    const msgEl = document.getElementById('msg');
+    const overlay = document.getElementById('overlay');
+    const overlayText = document.getElementById('overlayText');
+
+    function getBalance(){
+      const raw = localStorage.getItem(BALANCE_KEY);
+      return raw ? parseInt(raw,10) : 0;
+    }
+    function setBalance(v){
+      localStorage.setItem(BALANCE_KEY, String(v));
+      updateUI();
+    }
+    function updateUI(){
+      balanceEl.textContent = getBalance();
+    }
+    function showMessage(text, timeout=3000){
+      msgEl.textContent = text;
+      if(timeout>0){
+        setTimeout(()=> { if(msgEl.textContent===text) msgEl.textContent=''; }, timeout);
+      }
+    }
+    function showOverlay(txt){
+      overlayText.textContent = txt;
+      overlay.classList.add('active');
+      overlay.setAttribute('aria-hidden','false');
+    }
+    function hideOverlay(){
+      overlay.classList.remove('active');
+      overlay.setAttribute('aria-hidden','true');
+    }
+
+    updateUI();
+
+    // ====== Monetag ad show logic ======
+    // On click, dynamically inject Monetag SDK script (using the exact attributes you provided)
+    // and try to call the exposed show function. Listen to window messages and also use a fallback timeout.
+    watchBtn.addEventListener('click', async () => {
+      watchBtn.disabled = true;
+      showMessage('');
+      showOverlay('Loading ad…');
+
+      try {
+        await showMonetagAd();
+        // success: credit reward
+        const newBal = getBalance() + REWARD;
+        setBalance(newBal);
+        showMessage(`ধন্যবাদ! +${REWARD} credited.`);
+      } catch(err){
+        console.warn('Ad failed or cancelled:', err);
+        showMessage('Ad failed or cancelled.');
+      } finally {
+        hideOverlay();
+        watchBtn.disabled = false;
+      }
+    });
+
+    function showMonetagAd(){
+      return new Promise((resolve, reject) => {
+        let resolved = false;
+        const cleanupFns = [];
+
+        function finish(success=true){
+          if(resolved) return;
+          resolved = true;
+          // run cleanup
+          cleanupFns.forEach(fn => { try{ fn() }catch(e){} });
+          if(success) resolve();
+          else reject(new Error('ad_not_completed'));
+        }
+
+        // message handler: Monetag or ad iframe might post messages to parent.
+        function messageHandler(e){
+          try {
+            const d = e.data;
+            if(!d) return;
+            // কিছু সম্ভাব্য সিগন্যাল চেক করছি — Monetag ডকুমেন্টেশন অনুযায়ী অ্যাড ক্লোজ ইভেন্ট থাকলে সেটি ব্যবহার করুন
+            // আগের কোডের মতো যাচাই: বিভিন্ন ফরম্যাটে আসতে পারে
+            if (d === 'libtl_close' || d === 'libtl_ad_close' || d === 'libtl::close' ||
+                (typeof d === 'object' && (d.type === 'libtl_close' || d.event === 'close' || d.action === 'close' || d.type === 'ad_close' || d.ad === 'closed')) ) {
+              finish(true);
+            }
+          } catch(err){ /* ignore malformed messages */ }
+        }
+        window.addEventListener('message', messageHandler);
+        cleanupFns.push(() => window.removeEventListener('message', messageHandler));
+
+        // create script dynamically with the exact snippet attributes you gave:
+        // <script src='//libtl.com/sdk.js' data-zone='10561972' data-sdk='show_10561972'></script>
+        // (we don't insert the literal HTML string into innerHTML to avoid CSP issues; we create element and set attributes)
+        let scriptInserted = false;
+        let scriptEl = document.querySelector("script[data-zone='" + MONETAG_ZONE + "'][data-sdk='" + MONETAG_SDK_ATTR + "']");
+        if (!scriptEl) {
+          scriptEl = document.createElement('script');
+          scriptEl.src = '//libtl.com/sdk.js';
+          scriptEl.setAttribute('data-zone', MONETAG_ZONE);
+          scriptEl.setAttribute('data-sdk', MONETAG_SDK_ATTR);
+          scriptEl.async = true;
+          document.body.appendChild(scriptEl);
+          scriptInserted = true;
+        }
+
+        // handle load/error
+        function onScriptLoad(){
+          // try to call the exposed show function if available: window[MONETAG_SDK_ATTR] or window.show_10561972
+          try {
+            const fnName = MONETAG_SDK_ATTR;
+            const fn = (typeof window[fnName] === 'function') ? window[fnName] :
+                       (typeof window.show_10561972 === 'function') ? window.show_10561972 : null;
+            if (fn) {
+              try {
+                // Some SDKs open an overlay and return immediately; others may provide callbacks.
+                // Call the function to show ad.
+                fn();
+                // We cannot be sure when ad will close — rely on message listener or fallback timeout.
+              } catch(callErr){
+                console.warn('Calling Monetag show function failed:', callErr);
+              }
+            } else {
+              console.info('Monetag show function not found on window; SDK may use iframe/modal automatically.');
+            }
+          } catch(e){ console.warn(e); }
+        }
+        function onScriptError(){
+          console.error('Monetag SDK failed to load');
+          // we don't immediately reject; allow fallback to give reward or treat as error
+        }
+
+        // attach listeners only if we created the script now; otherwise still wait a short time to allow SDK init
+        if (scriptInserted) {
+          scriptEl.addEventListener('load', onScriptLoad);
+          scriptEl.addEventListener('error', onScriptError);
+          cleanupFns.push(() => { scriptEl.removeEventListener('load', onScriptLoad); scriptEl.removeEventListener('error', onScriptError); });
+        } else {
+          // script already present: try immediately
+          setTimeout(onScriptLoad, 200);
+        }
+
+        // Additionally, if SDK exposes a global object (hypothetical names), try to bind to its callbacks:
+        function tryBindSDKCallbacks(){
+          try {
+            // example: window.libtl.on('close', cb)
+            if (window.libtl && typeof window.libtl.on === 'function') {
+              const cbClose = () => finish(true);
+              const cbErr = () => finish(false);
+              window.libtl.on('close', cbClose);
+              window.libtl.on('error', cbErr);
+              cleanupFns.push(() => { try { window.libtl.off && window.libtl.off('close', cbClose); window.libtl.off && window.libtl.off('error', cbErr); } catch(e){} });
+            }
+            // other possible bindings can be added here when Monetag docs available
+          } catch(e){ /* ignore */ }
+        }
+        // try binding a couple times (in case SDK initializes a moment after load)
+        tryBindSDKCallbacks();
+        const bindInterval = setInterval(tryBindSDKCallbacks, 500);
+        cleanupFns.push(() => clearInterval(bindInterval));
+
+        // Fallback: if no message/event within FALLBACK_MS, consider ad completed (or change to reject if you prefer)
+        const fallbackTimer = setTimeout(() => {
+          finish(true); // success fallback — adjust to false to treat as failure
+        }, FALLBACK_MS);
+        cleanupFns.push(() => clearTimeout(fallbackTimer));
+      });
+    }
+
+    // Optional: expose a manual reset for testing
+    window._miniapp_resetBalance = function(v=0){ setBalance(v); showMessage('Balance reset'); };
+
+    // Initial note: if you want the Monetag script tag present in the HTML from the start,
+    // you could include the exact snippet below in the body. We dynamically inject it on demand above.
+    //
+    // Provided snippet (for reference):
+    // <script src='//libtl.com/sdk.js' data-zone='10561972' data-sdk='show_10561972'></script>
+    //
+    // If Monetag documentation provides specific callbacks (e.g., a JS callback after ad close),
+    // replace the generic message/fallback handling with those callbacks to accurately reward only on full view.
+  </script>
+</body>
+</html>
